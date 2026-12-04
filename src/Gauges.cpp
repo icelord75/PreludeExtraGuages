@@ -101,8 +101,9 @@ int thermoCLK = 4;
 float AFR = 0;         // Wideband: air-fuel ratio (gasoline). Narrowband: sensor voltage, V
 float AFR_VOLTAGE = 0; // Raw voltage on ADS1115 A0, V
 
-// AFR sensor type. Comment out AFR_WIDEBAND to read a narrowband 0-1 V lambda sensor.
-#define AFR_WIDEBAND
+// AFR sensor type. Default: narrowband 0-1 V lambda sensor (AFR shows its voltage).
+// Uncomment AFR_WIDEBAND for a wideband controller with a 0-5 V analog output.
+// #define AFR_WIDEBAND
 
 // Wideband controller analog output calibration (linear, two points).
 // Pick a preset, or WB_CUSTOM and set the four values below it from your
