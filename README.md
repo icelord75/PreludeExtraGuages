@@ -44,7 +44,8 @@ and drives an output when a value leaves its safe range.
   - Battery voltage (resistor divider)
   - Oil pressure: VDO resistive sender, 10–180 Ω
   - Oil temperature: NTC thermistor
-  - Air-fuel ratio: lambda sensor through an ADS1115 16-bit ADC
+  - Air-fuel ratio: wideband controller 0–5 V output (or a narrowband lambda
+    sensor) through an ADS1115 16-bit ADC
   - Exhaust gas temperature: K-type thermocouple through a MAX6675
   - Brake rotor temperature: MLX90614 contactless IR thermometer
 - CSV data logging over USB serial
@@ -65,7 +66,7 @@ also applies when you switch modes. Battery voltage and AFR are shown without th
 | | Mode | Left VFD gauge | Right VFD gauge | OLED |
 |---|---|---|---|---|
 | <img src="docs/img/oil.png" width="128"> | **Oil** | Bar: oil pressure, 0–10 bar (2 segments per bar) | Bar: oil temperature, stepped (see below) | `x.xxbar` / `xx°C` |
-| <img src="docs/img/exhaust.png" width="128"> | **Exhaust** | Needle: lambda sensor voltage, 0–1 V | Bar: EGT, 100 °C per segment (0–700 °C) | `AFR:x.xx` / `xxx°C` |
+| <img src="docs/img/exhaust.png" width="128"> | **Exhaust** | Needle: AFR 10–20 (narrowband: sensor voltage 0–1 V) | Bar: EGT, 100 °C per segment (0–700 °C) | `AFR:xx.x` / `xxx°C` |
 | <img src="docs/img/brake.png" width="128"> | **Brakes** | off | Bar: rotor temperature, ~54 °C per segment (0–380 °C) | `Brakes` / `xxx°C` |
 | <img src="docs/img/battery.png" width="128"> | **Battery** | Needle: voltage, 8–18 V (2 segments per volt) | off | `Battery` / `xx.xxV` |
 
@@ -115,7 +116,7 @@ toward the new value.
 | Arduino Nano (ATmega328P, 5 V, 16 MHz) | Controller | — |
 | LM2596HV buck converter | 12 V car supply → 5 V | — |
 | SSD1306 128×64 OLED | Values and mode logos | I²C |
-| ADS1115 | 16-bit ADC for the lambda sensor | I²C (0x48) |
+| ADS1115 | 16-bit ADC for the wideband controller output | I²C (0x48) |
 | MLX90614 | Contactless IR brake rotor temperature | I²C (0x5A) |
 | MAX6675 + K-type thermocouple | Exhaust gas temperature | Software SPI |
 | VDO oil pressure sender (10–180 Ω, 0–10 bar) | Oil pressure | Analog A1 |
@@ -162,7 +163,35 @@ toward the new value.
 | D12 | Mode button | To GND, internal pull-up |
 | D13 | Dimmer input | Active HIGH = dim (see the note below) |
 
-ADS1115 channel **A0** reads the lambda sensor.
+ADS1115 channel **A0** reads the wideband controller's analog output (or a
+narrowband lambda sensor, see below). Power the ADS1115 from **5 V**: in wideband
+mode it reads up to 5 V, and an input must never be above its supply voltage.
+
+### Wideband AFR calibration
+
+`AFR_WIDEBAND` is defined by default. The firmware converts the 0–5 V output of the
+wideband controller to a gasoline air-fuel ratio with a linear two-point
+calibration. Pick your controller in `src/Gauges.cpp`:
+
+```cpp
+#define WIDEBAND_CONTROLLER WB_AEM_X
+```
+
+| Preset | Controllers | Calibration |
+|---|---|---|
+| `WB_AEM_X` (default) | AEM X-Series, 30-0300, 30-4110 | 0.5 V = 8.5, 4.5 V = 18.0 |
+| `WB_INNOVATE` | Innovate LC-1, LC-2, MTX-L (default output) | 0 V = 7.35, 5 V = 22.39 |
+| `WB_14POINT7` | 14Point7 Spartan 2 / 3 (default output) | 0 V = 10.0, 5 V = 20.0 |
+| `WB_PLX` | PLX SM-AFR, DM-6 | 0 V = 10.0, 5 V = 20.0 |
+| `WB_CUSTOM` | Anything else | Set `AFR_V_LOW`, `AFR_LOW`, `AFR_V_HIGH`, `AFR_HIGH` |
+
+If you reprogrammed the controller's analog output, use `WB_CUSTOM` with the two
+points from its software. The left VFD needle covers `AFR_GAUGE_MIN` to
+`AFR_GAUGE_MAX` (10–20 by default, 14.7 near the middle, rich at the bottom).
+
+For a narrowband 0–1 V lambda sensor, comment out `#define AFR_WIDEBAND`. The
+firmware then works as before: ADC gain ±2.048 V, and `AFR` shows the sensor
+voltage.
 
 > **Dimmer input warning.** The car's illumination line carries **+12 V**. Never
 > connect it to D13 directly. Use a voltage divider or an optocoupler that gives
@@ -299,7 +328,7 @@ TIME, OIL_T, OIL_P, VOLT, AFR ,EGT, BRAKES, AMBIENT
 | `OIL_T` | °C |
 | `OIL_P` | bar |
 | `VOLT` | V |
-| `AFR` | Lambda sensor voltage, V |
+| `AFR` | Air-fuel ratio (narrowband: sensor voltage, V) |
 | `EGT` | °C |
 | `BRAKES` | °C |
 | `AMBIENT` | Not logged at the moment. The column stays empty. |
@@ -322,9 +351,9 @@ it in a spreadsheet.
 
 ## Known limitations
 
-- The `AFR` value is the raw lambda sensor voltage (0–1 V), not a calibrated
-  air-fuel ratio. For a wideband controller, add a conversion that matches the
-  controller's analog output.
+- The wideband conversion is linear and assumes gasoline (stoichiometric 14.7).
+  Controller error states are not detected: whatever voltage the controller
+  outputs during warm-up or a sensor fault is shown as an AFR.
 - Readings of the MAX6675 below 0 °C, and readings with an open thermocouple, are
   shown as 0.
 - Brake temperatures above 380 °C are treated as invalid and shown as 0.

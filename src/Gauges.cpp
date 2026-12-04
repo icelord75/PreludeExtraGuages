@@ -98,7 +98,48 @@ int thermoCS = 3;
 int thermoCLK = 4;
 
 #define AFR_INPUT 0
-float AFR = 0;
+float AFR = 0;         // Wideband: air-fuel ratio (gasoline). Narrowband: sensor voltage, V
+float AFR_VOLTAGE = 0; // Raw voltage on ADS1115 A0, V
+
+// AFR sensor type. Comment out AFR_WIDEBAND to read a narrowband 0-1 V lambda sensor.
+#define AFR_WIDEBAND
+
+// Wideband controller analog output calibration (linear, two points).
+// Pick a preset, or WB_CUSTOM and set the four values below it from your
+// controller's manual. AFR = AFR_LOW + (V - AFR_V_LOW) * slope.
+#define WB_CUSTOM 0
+#define WB_AEM_X 1     // AEM X-Series / 30-0300 / 30-4110: 0.5 V = 8.5, 4.5 V = 18.0
+#define WB_INNOVATE 2  // Innovate LC-1 / LC-2 / MTX-L default: 0 V = 7.35, 5 V = 22.39
+#define WB_14POINT7 3  // 14Point7 Spartan 2 / 3 default: 0 V = 10.0, 5 V = 20.0
+#define WB_PLX 4       // PLX SM-AFR / DM-6: 0 V = 10.0, 5 V = 20.0
+#define WIDEBAND_CONTROLLER WB_AEM_X
+
+#if WIDEBAND_CONTROLLER == WB_AEM_X
+#define AFR_V_LOW 0.5f
+#define AFR_LOW 8.5f
+#define AFR_V_HIGH 4.5f
+#define AFR_HIGH 18.0f
+#elif WIDEBAND_CONTROLLER == WB_INNOVATE
+#define AFR_V_LOW 0.0f
+#define AFR_LOW 7.35f
+#define AFR_V_HIGH 5.0f
+#define AFR_HIGH 22.39f
+#elif WIDEBAND_CONTROLLER == WB_14POINT7 || WIDEBAND_CONTROLLER == WB_PLX
+#define AFR_V_LOW 0.0f
+#define AFR_LOW 10.0f
+#define AFR_V_HIGH 5.0f
+#define AFR_HIGH 20.0f
+#else // WB_CUSTOM
+#define AFR_V_LOW 0.0f
+#define AFR_LOW 10.0f
+#define AFR_V_HIGH 5.0f
+#define AFR_HIGH 20.0f
+#endif
+
+// Left VFD needle range in wideband mode: rich at the bottom, lean at the top.
+// 10-20 puts stoichiometric 14.7 near the middle.
+#define AFR_GAUGE_MIN 10.0f
+#define AFR_GAUGE_MAX 20.0f
 float EGT = 0;
 unsigned long timeEGT = 0;
 #define EGT_DELAY 250 // MAX6675 conversion time is up to 220ms
@@ -267,7 +308,13 @@ void setup()
 
         // AD init
         ads.begin();
+#ifdef AFR_WIDEBAND
+        // Wideband controllers output 0-5 V. The ADS1115 must run from 5 V,
+        // because an input must never exceed its VDD + 0.3 V.
+        ads.setGain(GAIN_TWOTHIRDS); // ADS1115: +6.144V/0.1875mV
+#else
         ads.setGain(GAIN_TWO); // ADS1115: +2.048V/0.0625mV
+#endif
 
         // EGR sensor
         thermocouple.begin(thermoCLK, thermoCS, thermoDO);
@@ -381,7 +428,11 @@ void DrawGauges()
                                         break;
                                 case STATE_EXHAUST:
                                         u8g.print("AFR:");
-                                        u8g.print(float(AFR));
+#ifdef AFR_WIDEBAND
+                                        u8g.print(AFR, 1);
+#else
+                                        u8g.print(AFR);
+#endif
                                         u8g.setPrintPos(0, 60);
                                         u8g.print(int(DISP_EGT));
                                         printDegreesC();
@@ -430,7 +481,11 @@ void DrawGauges()
                         targetR = 1; /* RED */
                 break;
         case STATE_EXHAUST:
+#ifdef AFR_WIDEBAND
+                targetL = 20 - int((AFR - AFR_GAUGE_MIN) * 20.0f / (AFR_GAUGE_MAX - AFR_GAUGE_MIN)); /* 10 - 15 - 20 AFR */
+#else
                 targetL = 20 - int(AFR * 20); /* 0 - 0.5 - 1   */
+#endif
                 targetR = 7 - int(DISP_EGT / 100); /* 0 - 300 - 700 */
                 break;
         case STATE_BRAKES:
@@ -522,8 +577,17 @@ void ReadSensors()
         VOLTAGE = vout / (R2 / (R1 + R2));
 
         // AirFuelRatio
-        //ADS1115: +2.048V/0.0625mV
-        AFR = (ads.readADC_SingleEnded(AFR_INPUT) * 0.0625f) / 1000.0f;
+#ifdef AFR_WIDEBAND
+        // ADS1115: +6.144V/0.1875mV
+        AFR_VOLTAGE = (ads.readADC_SingleEnded(AFR_INPUT) * 0.1875f) / 1000.0f;
+        AFR = AFR_LOW + (AFR_VOLTAGE - AFR_V_LOW) * ((AFR_HIGH - AFR_LOW) / (AFR_V_HIGH - AFR_V_LOW));
+        if (AFR < 0)
+                AFR = 0;
+#else
+        // ADS1115: +2.048V/0.0625mV
+        AFR_VOLTAGE = (ads.readADC_SingleEnded(AFR_INPUT) * 0.0625f) / 1000.0f;
+        AFR = AFR_VOLTAGE;
+#endif
 
         // Exhaust Gas Temtrature
         // MAX6675 needs ~220ms per conversion, so poll it at a lower rate.
