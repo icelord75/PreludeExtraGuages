@@ -41,6 +41,10 @@
 
 #define DATALOG_ENABLE        // SERIAL DATALOGING
 
+#ifndef FW_VERSION // set in platformio.ini
+#define FW_VERSION "dev"
+#endif
+
 U8GLIB_SSD1306_128X64_2X u8g(U8G_I2C_OPT_NONE);
 Adafruit_ADS1X15 ads;
 // Adafruit_ADS1X15 ads1115(0x48); // construct an ads1115 at address 0x48
@@ -62,13 +66,13 @@ float OIL_TEMP = 0;
 
 
 #define OIL_PRESSURE_SENSOR A1
-#define R4 199.0                                 // exact resistance of R4 (1K) in voltage devider
-#define MIN_OHM_PRESS 10                        // 10ohm - 0 BAR
-#define MAX_OHM_PRESS 180                       // 180phm - 10 BAR
-#define OIL_SENSOR_TYPE 10.0                     // 10 BAR
-// #define OIL_SENSOR_TYPE 20.0                 // 5 BAR
-#define MIN_VOLT_PRESS 1023 * (MIN_OHM_PRESS / (MIN_OHM_PRESS + R4))   // 5v=1023 on voltage devider
-#define MAX_VOLT_PRESS 1023 * (MAX_OHM_PRESS / (MAX_OHM_PRESS + R4)) // 5v=1023 on voltage devider
+#define R4 199.0 // exact resistance of R4 (from +5 V) in the voltage divider, ohm
+// VDO 0-10 bar sender: resistance in ohm at 0, 1, 2 ... 10 bar.
+// The sender is close to linear in resistance, not in divider voltage,
+// so pressure is interpolated in this table.
+static const uint8_t VDO_OHMS[] = {10, 31, 52, 71, 88, 106, 124, 140, 155, 170, 184};
+#define VDO_STEP_BAR 1.0f // pressure step between table entries, bar
+#define VDO_POINTS (sizeof(VDO_OHMS) / sizeof(VDO_OHMS[0]))
 float OIL_PRESSURE = 0;
 
 /* VOLTMETER    /        - */
@@ -228,6 +232,20 @@ float DISP_BRAKES_TEMP = 0;
 #define GAUGE_STEP_DELAY 40
 unsigned long timeGauge = 0;
 
+// NEEDLE TRAIL (left gauge in needle mode)
+// The needle lights a sector from the lowest to the highest recent value
+// instead of jumping around. A value at or outside an edge moves that edge
+// out at once and holds it for TRAIL_HOLD ms; after that the edge closes in
+// on the needle by one segment per TRAIL_STEP_DELAY ms. A value that keeps
+// swinging shows a steady sector, a steady value shows a plain needle again.
+#define TRAIL_HOLD 1000
+#define TRAIL_STEP_DELAY 150
+byte TRAIL_MIN_L = 0;
+byte TRAIL_MAX_L = 0;
+int TRAIL_MODE = 0; // LOGO_STATUS the trail belongs to
+unsigned long timeTrailMin = 0; // when the low edge was last reached
+unsigned long timeTrailMax = 0; // when the high edge was last reached
+
 // ALARMS
 #define ALARM_PIN 5
 #define ALARM_EGT 1000           // Exhaust Temtrature too high
@@ -254,6 +272,19 @@ static inline float clampf(float value, float minValue, float maxValue)
         if (value > maxValue)
                 return maxValue;
         return value;
+}
+
+// Oil pressure in bar from the sender resistance (VDO_OHMS table)
+static float vdoPressure(float ohms)
+{
+        if (ohms <= VDO_OHMS[0])
+                return 0.0f;
+        for (uint8_t i = 1; i < VDO_POINTS; i++)
+        {
+                if (ohms < VDO_OHMS[i])
+                        return VDO_STEP_BAR * ((i - 1) + (ohms - VDO_OHMS[i - 1]) / (VDO_OHMS[i] - VDO_OHMS[i - 1]));
+        }
+        return VDO_STEP_BAR * (VDO_POINTS - 1); // full scale (or open sender wire)
 }
 
 static inline float readFilteredAnalog(uint8_t pin, float &filteredValue)
@@ -295,7 +326,7 @@ void setup()
 
 #ifdef DATALOG_ENABLE
         Serial.begin(115200);
-        Serial.println("Ab0VE-TECH Honda Prelude Gauges contoller");
+        Serial.println("Ab0VE-TECH Honda Prelude Gauges contoller v" FW_VERSION);
 #endif
 
         // OLED INIT
@@ -316,6 +347,9 @@ void setup()
 #else
         ads.setGain(GAIN_TWO); // ADS1115: +2.048V/0.0625mV
 #endif
+        // Fastest conversion (about 1.2 ms). The default here is 8 SPS, and
+        // every AFR reading then blocked the main loop for 125 ms.
+        ads.setDataRate(RATE_ADS1115_860SPS);
 
         // EGR sensor
         thermocouple.begin(thermoCLK, thermoCS, thermoDO);
@@ -464,22 +498,23 @@ void DrawGauges()
         {
         case STATE_OIL:
                 targetL = 20 - int(DISP_OIL_PRESSURE * 2); /* 0 -   5 - 10   */
+                // Right gauge segments lit, C -> H. The short segment at C is
+                // always on, so the scale has 7 visible levels; the segments
+                // have different widths and 3 lit segments is the middle of the arc.
                 if (DISP_OIL_TEMP < 40)
-                        targetR = 8; /* NONE SHOW */
+                        targetR = 7; /* 1: only the short C segment */
                 else if (DISP_OIL_TEMP < 80)
-                        targetR = 7;
+                        targetR = 6; /* 2 */
                 else if (DISP_OIL_TEMP < 110)
-                        targetR = 6; /* CENTER */
+                        targetR = 5; /* 3: CENTER, normal temperature */
                 else if (DISP_OIL_TEMP < 120)
-                        targetR = 5;
+                        targetR = 4; /* 4 */
                 else if (DISP_OIL_TEMP < 130)
-                        targetR = 4;
+                        targetR = 3; /* 5 */
                 else if (DISP_OIL_TEMP < 140)
-                        targetR = 3;
-                else if (DISP_OIL_TEMP < 150)
-                        targetR = 2;
+                        targetR = 2; /* 6 */
                 else
-                        targetR = 1; /* RED */
+                        targetR = 1; /* 7: orange segment at H */
                 break;
         case STATE_EXHAUST:
 #ifdef AFR_WIDEBAND
@@ -515,6 +550,42 @@ void DrawGauges()
                         POSITION_R--;
         }
 
+        // Needle trail: widen the sector to the measured value, close it in
+        // towards the needle with time. Start over on a mode change or
+        // while the left gauge is not a needle.
+        if (TYPE_L != NEEDLE || TRAIL_MODE != LOGO_STATUS)
+        {
+                TRAIL_MIN_L = POSITION_L;
+                TRAIL_MAX_L = POSITION_L;
+                TRAIL_MODE = LOGO_STATUS;
+                timeTrailMin = time;
+                timeTrailMax = time;
+        }
+        else
+        {
+                if (TARGETPOS_L <= TRAIL_MIN_L)
+                {
+                        TRAIL_MIN_L = TARGETPOS_L;
+                        timeTrailMin = time;
+                }
+                if (TARGETPOS_L >= TRAIL_MAX_L)
+                {
+                        TRAIL_MAX_L = TARGETPOS_L;
+                        timeTrailMax = time;
+                }
+                // each loop runs at most 20 times (gauge length)
+                while (TRAIL_MIN_L < POSITION_L && time - timeTrailMin >= TRAIL_HOLD + TRAIL_STEP_DELAY)
+                {
+                        TRAIL_MIN_L++;
+                        timeTrailMin += TRAIL_STEP_DELAY;
+                }
+                while (TRAIL_MAX_L > POSITION_L && time - timeTrailMax >= TRAIL_HOLD + TRAIL_STEP_DELAY)
+                {
+                        TRAIL_MAX_L--;
+                        timeTrailMax += TRAIL_STEP_DELAY;
+                }
+        }
+
         // INIT VFD display
         digitalWrite(SI_PIN, LOW);
         digitalWrite(SCK_PIN, HIGH);
@@ -533,7 +604,7 @@ void DrawGauges()
                 { // LEFT 20
                         if ((TYPE_L == BAR) && (POSITION_L <= (i - 5)))
                                 digitalWrite(SI_PIN, HIGH);
-                        if ((TYPE_L == NEEDLE) && (POSITION_L == (i - 5)))
+                        if ((TYPE_L == NEEDLE) && (TRAIL_MIN_L <= (i - 5)) && ((i - 5) <= TRAIL_MAX_L))
                                 digitalWrite(SI_PIN, HIGH);
                 }
 
@@ -570,8 +641,11 @@ void ReadSensors()
 
         readFilteredAnalog(OIL_PRESSURE_SENSOR, val_P);
 
-        float oilPressureRatio = (val_P - MIN_VOLT_PRESS) / (MAX_VOLT_PRESS - MIN_VOLT_PRESS);
-        OIL_PRESSURE = clampf(oilPressureRatio, 0.0f, 1.0f) * OIL_SENSOR_TYPE;
+        // Sender to GND, R4 to +5 V: adc = 1024 * Rs / (Rs + R4)
+        if (val_P >= 1023.0f)
+                OIL_PRESSURE = vdoPressure(1000.0f); // open wire: full scale
+        else
+                OIL_PRESSURE = vdoPressure(R4 * val_P / (1024.0f - val_P));
 
         readFilteredAnalog(VOLTMETER_SENSOR, val_V);
         vout = (val_V * 5.0f) / 1023.0f;
@@ -630,11 +704,15 @@ void ReadSensors()
         if ((VOLTAGE > ALARM_BATTERY_HIGH) ||
             ((VOLTAGE < ALARM_BATTERY_LOW) && (OIL_PRESSURE > 1.0f)))
         {
-                LOGO_STATUS = STATE_VOLT;
                 if (ALARM_TIME == 0)
                         ALARM_TIME = millis();
+                // switch the mode only together with the alarm: a dip shorter
+                // than the delay must not leave the display in Battery mode
                 if (millis() - ALARM_TIME >= ALARM_BETTERY_DELAY)
+                {
+                        LOGO_STATUS = STATE_VOLT;
                         ALARM_STATUS = true;
+                }
         }
         else
                 ALARM_TIME = 0; // voltage is back to normal - restart the delay

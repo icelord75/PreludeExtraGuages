@@ -23,6 +23,7 @@ and drives an output when a value leaves its safe range.
 - [Building and flashing](#building-and-flashing)
 - [Configuration and calibration](#configuration-and-calibration)
 - [Serial data logging](#serial-data-logging)
+- [Emulator](#emulator)
 - [Project layout](#project-layout)
 - [Known limitations](#known-limitations)
 - [License](#license)
@@ -63,6 +64,13 @@ every 40 ms, so a needle sweeps to a new position instead of jumping there. This
 also applies when you switch modes. Battery voltage and AFR are shown without the
 250 ms smoothing.
 
+In **needle** mode (AFR and battery) the left gauge leaves a **trail**. It lights
+the sector between the lowest and the highest recent value instead of a single
+jumping segment. A value at an edge or beyond it moves that edge out at once and
+holds it for 1 second; then the edge closes in on the needle by one segment
+every 150 ms. A narrowband lambda sensor that swings in closed loop therefore
+shows a steady sector of its range, and a steady value shows a plain needle.
+
 | | Mode | Left VFD gauge | Right VFD gauge | OLED |
 |---|---|---|---|---|
 | <img src="docs/img/oil.png" width="128"> | **Oil** | Bar: oil pressure, 0–10 bar (2 segments per bar) | Bar: oil temperature, stepped (see below) | `x.xxbar` / `xx°C` |
@@ -72,9 +80,12 @@ also applies when you switch modes. Battery voltage and AFR are shown without th
 
 Oil temperature on the right gauge, from the "C" end to the "H" end:
 
-| Oil temp | < 40 °C | 40–80 | 80–110 | 110–120 | 120–130 | 130–140 | 140–150 | ≥ 150 °C |
-|---|---|---|---|---|---|---|---|---|
-| Segments lit | 0 | 1 | 2 (center) | 3 | 4 | 5 | 6 | 7 (red) |
+| Oil temp | < 40 °C | 40–80 | 80–110 | 110–120 | 120–130 | 130–140 | ≥ 140 °C |
+|---|---|---|---|---|---|---|---|
+| Segments lit | 1 | 2 | 3 (middle) | 4 | 5 | 6 | 7 (orange) |
+
+The short segment at "C" is always lit. The segments have different widths, and
+three lit segments reach the middle of the arc.
 
 At power-up the OLED shows a Prelude splash screen for 1.5 seconds:
 
@@ -259,13 +270,16 @@ All settings are `#define`s at the top of [`src/Gauges.cpp`](src/Gauges.cpp).
 | `TEMPERATURE_NOMINAL` | 25 | Reference temperature for the NTC, °C |
 | `B_COEFFICIENT` | 3500 | NTC β coefficient |
 | `R4` | 199 | Resistor in the oil pressure divider, Ω |
-| `MIN_OHM_PRESS` / `MAX_OHM_PRESS` | 10 / 180 | Sender resistance at 0 bar / full scale |
-| `OIL_SENSOR_TYPE` | 10.0 | Full-scale pressure of the sender, bar |
+| `VDO_OHMS` | 10, 31 … 184 | Sender resistance at 0, 1 … 10 bar (VDO 0–10 bar) |
+| `VDO_STEP_BAR` | 1.0 | Pressure step between `VDO_OHMS` entries, bar |
 
-Oil temperature is calculated with the β-parameter equation. Oil pressure is
-calculated by linear interpolation of the divider voltage between
-`MIN_OHM_PRESS` and `MAX_OHM_PRESS`. All three analog channels go through an
-exponential low-pass filter (α = 0.1).
+Oil temperature is calculated with the β-parameter equation. For oil pressure
+the firmware first calculates the sender resistance from the divider, then
+interpolates the pressure in the `VDO_OHMS` table. The VDO sender is close to
+linear in resistance, not in voltage. For another sender, enter its
+resistance table. All three analog channels go through an
+exponential low-pass filter (α = 0.1) on every pass of the main loop. The
+loop runs about 70 times per second, so the filter settles in about 0.15 s.
 
 ### Alarms
 
@@ -288,6 +302,8 @@ exponential low-pass filter (α = 0.1).
 | `DISPLAY_DELAY` | 250 | Update period of the smoothed temperature and pressure values, ms |
 | `DISPLAY_INERTIA` | 0.3 | Part of the gap closed per update (0–1). A smaller value is smoother and slower. |
 | `GAUGE_STEP_DELAY` | 40 | Time for a VFD gauge to move one segment, ms |
+| `TRAIL_HOLD` | 1000 | Needle trail: how long an edge stays after the value last reached it, ms |
+| `TRAIL_STEP_DELAY` | 150 | Needle trail: time for an edge to close in by one segment, ms |
 | `EGT_DELAY` | 250 | MAX6675 polling period, ms (one conversion takes ≤ 220 ms) |
 | `LOG_DELAY` | 1000 | Serial log period, ms |
 
@@ -314,7 +330,7 @@ When `DATALOG_ENABLE` is defined (the default), the controller prints one CSV li
 per second at **115200 baud**:
 
 ```
-Ab0VE-TECH Honda Prelude Gauges contoller
+Ab0VE-TECH Honda Prelude Gauges contoller v1.0.0
 TIME, OIL_T, OIL_P, VOLT, AFR ,EGT, BRAKES, AMBIENT
 15023, 87.41, 3.52, 14.12, 0.45, 512.25, 64.33,
 ```
@@ -333,6 +349,96 @@ TIME, OIL_T, OIL_P, VOLT, AFR ,EGT, BRAKES, AMBIENT
 You can capture the log with `pio device monitor` or any serial terminal and open
 it in a spreadsheet.
 
+## Emulator
+
+`sim/` holds an emulator for debugging away from the car. It runs the **same
+`firmware.elf`** that you flash, without any changes or `#ifdef`, on a simulated
+ATmega328P ([simavr](https://github.com/buserror/simavr)). Virtual parts are
+attached to the same pins as in the car: the SSD1306 OLED, the VFD driver, the
+ADS1115, the MLX90614, the MAX6675 and the analog inputs. A window shows the
+OLED and both VFD gauges and lets you set every sensor with a slider.
+
+<img src="docs/img/emulator.png" width="720">
+
+*Warm engine in Oil mode: OLED, both VFD gauges drawn after the real panel,
+sensor sliders with the value the firmware printed under each, serial log.*
+
+| Needle trail (Exhaust mode, lambda swing on) | Oil overheat alarm (inverted OLED, alarm output on) |
+|---|---|
+| <img src="docs/img/emulator-trail.png" width="420"> | <img src="docs/img/emulator-alarm.png" width="420"> |
+
+### Requirements
+
+Linux with `gcc`, `make`, `simavr` and `libsimavr-dev` (Debian/Ubuntu packages),
+Python 3 with `pygame` (window) and `pytest` (tests), and PlatformIO to build the
+firmware.
+
+### Running
+
+```sh
+pio run -e nanoatmega328      # build the firmware as usual
+make -C sim                   # build the emulator core
+python3 sim/gui.py            # open the window
+```
+
+- Sliders set oil temperature and pressure, battery voltage, lambda sensor
+  voltage, EGT and brake temperature. Under each slider is the value the
+  firmware printed in its last CSV line.
+- **Space** presses the mode button, **D** toggles the dimmer line, **R**
+  restarts the firmware, **1/2/3** sets the speed to ×1, ×4 or as fast as
+  possible, **P** saves a screenshot into `sim/`.
+- "Scenarios" buttons set typical states: ignition on, warm engine, oil
+  overheat, no charge, hot brakes, EGT overheat.
+- "Lambda swing" makes the narrowband input swing 0.1–0.9 V at 1 Hz, like a
+  sensor in closed loop, to see the needle trail in Exhaust mode.
+- For a firmware built with `AFR_WIDEBAND`, start the window with
+  `--wideband aem` (or `innovate`, `14point7`, `plx`).
+
+### Tests
+
+```sh
+sim/check.sh                  # build the firmware and the core, run all tests
+sim/check.sh --gui            # the same, then open the window
+sim/check.sh --gui --no-tests # build and open the window at once
+make -C sim test              # tests only: cd sim && python3 -m pytest -q tests
+```
+
+The tests run scripted sessions of the firmware (boot, readings, oil pressure
+across the sender range, every level of the oil temperature gauge, mode button,
+dimmer, every alarm, open thermocouple, short voltage dip) in parallel, in
+under a minute. They need the firmware to be built first.
+
+### Core and debugging
+
+`sim/prelude_sim [-s speed] [-g port] firmware.elf` is the emulator core. It
+reads commands on stdin (`adc`, `ads`, `mlx`, `tc`, `btn`, `dim`, `wait`,
+`speed`; see `prelude_sim -h`) and prints one JSON object per line: serial
+output, VFD bits, OLED frames, the alarm output.
+
+`-g 1234` starts the MCU stopped and waits for `avr-gdb`:
+
+```sh
+sim/prelude_sim -g 1234 .pio/build/nanoatmega328/firmware.elf &
+avr-gdb .pio/build/nanoatmega328/firmware.elf -ex "target remote :1234"
+(gdb) break readFilteredAnalog(unsigned char, float&)
+(gdb) continue
+(gdb) print *(float*)&VOLTAGE
+```
+
+The release build has no debug info and LTO inlines most functions, so break on
+the functions that are left (`avr-nm -C firmware.elf`) and cast globals to their
+type. `PRELUDE_SIM_TWI_TRACE=1` prints every I²C bus message to stderr.
+
+### Limits
+
+- The emulator is exact for the MCU (code, timing, `millis()`, I²C traffic) but
+  not for the analog side: there is no noise, and resistor tolerances are
+  ideal.
+- simavr 1.6 has two TWI bugs that break U8glib's polled I²C. The core works
+  around them (see `prelude_sim.c`); Arduino `Wire` is not affected.
+- Which of the always-lit VFD bits drives which decoration (underline arcs,
+  dots, C/H letters) is a guess: the firmware lights them all together.
+
 ## Project layout
 
 ```
@@ -342,6 +448,7 @@ it in a spreadsheet.
 │   └── Gauges.cpp      Firmware: sensors, alarms, OLED and VFD output
 ├── lib/img/img.h       Mode logos (XBM in PROGMEM)
 ├── icons/              Logo sources (BMP / XBM)
+├── sim/                Emulator: simavr core, virtual parts, window, tests
 ├── docs/img/           Images used in this README
 └── PinOuts.docx        Sensor harness wire colors
 ```
@@ -358,6 +465,13 @@ it in a spreadsheet.
 - Brake temperatures above 380 °C are treated as invalid and shown as 0.
 - The OLED font (`u8g_font_fub20r`) is ASCII-only, so the degree sign is drawn
   as a small ring by `printDegreesC()`.
+- Oil temperature resolution is coarse when hot: with the 1.4 kΩ thermistor and
+  R3 = 10 kΩ, one ADC step is about 2 °C at 90 °C, 4 °C at 110 °C and 7 °C at
+  130 °C. A smaller R3 would spread the working range over more ADC codes.
+- An open wire to the oil pressure sender reads as full scale (10 bar) and
+  raises the high-pressure alarm.
+- The MAX6675 driver waits with `delayMicroseconds()` while it clocks in a
+  reading, about 34 ms every 250 ms; the rest of the loop stops meanwhile.
 
 ## License
 

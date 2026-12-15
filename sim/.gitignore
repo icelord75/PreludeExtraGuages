@@ -1,0 +1,5 @@
+prelude_sim
+*.o
+__pycache__/
+.pytest_cache/
+sim-*.png
