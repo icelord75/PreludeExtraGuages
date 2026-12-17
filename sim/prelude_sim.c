@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/select.h>
 #include <time.h>
+#include <stdint.h>
 #include <unistd.h>
 
 #include "sim_avr.h"
@@ -58,6 +59,7 @@ static avr_cycle_count_t wait_until;  /* "wait": do not read commands until this
 static int eof_seen, quit;
 static int alarm_level = -1;
 static uint32_t alarm_edges;
+static uint32_t twi_held;      /* polled TWI transfers held to bus speed */
 static int oled_contrast = -1;
 static double oled_period_ms = 33;   /* minimum sim time between OLED frames */
 static avr_cycle_count_t oled_next;
@@ -161,8 +163,11 @@ static void emit_oled(void)
 
 static void emit_stats(void)
 {
-        emit("\"stats\":{\"ads_conversions\":%u,\"tc_reads\":%u,\"vfd_latches\":%u,"
+        static const unsigned sps[8] = {8, 16, 32, 64, 128, 250, 475, 860};
+        emit("\"stats\":{\"ads_sps\":%u,\"twi_held\":%u,"
+             "\"ads_conversions\":%u,\"tc_reads\":%u,\"vfd_latches\":%u,"
              "\"vfd_bad_frames\":%u,\"alarm_edges\":%u,\"oled_unknown_cmds\":%u}",
+             sps[(ads.config >> 5) & 7], twi_held,
              ads.conversions, tc.reads, vfd.latches, vfd.bad_frames, alarm_edges,
              oled.unknown_cmds);
 }
@@ -191,10 +196,21 @@ static void poll_outputs(void)
  *    sent, ACK), because writing TWDR with the address marks its write
  *    latch. When the status that follows an SLA+W is set, 0x28/0x30 is
  *    rewritten to 0x18/0x20.
+ *
+ * simavr also ignores the bus speed: every byte takes 9 us (0 us for START
+ * and, by the bug above, for SLA+W), while at 100 kHz a byte takes 90 us.
+ * An OLED frame (~1100 bytes) would take ~10 ms instead of ~100 ms, and the
+ * main loop would look much faster than on the car. For polled transfers
+ * (TWIE = 0, U8glib) TWINT is held low until the real end of the transfer,
+ * computed from TWBR: 9 bit times per byte, 1 bit time for START.
+ * Interrupt-driven Wire transfers (a few bytes per loop) keep simavr's timing.
  */
 #define M328P_TWSR 0xb9
+#define M328P_TWBR 0xb8
 #define M328P_TWCR 0xbc
 #define TWINT_BIT 0x80
+#define TWIE_BIT 0x01
+static avr_cycle_count_t twi_begin_cycle; /* when the current byte went out */
 static int twi_addr_phase;
 static int twi_trace;
 static uint32_t twi_status_fixes;
@@ -213,8 +229,33 @@ static void twi_sniff_hook(struct avr_irq_t *irq, uint32_t value, void *param)
         else if (v.u.twi.msg & (TWI_COND_WRITE | TWI_COND_READ | TWI_COND_STOP))
                 twi_addr_phase = 0;
         /* a transfer is starting: TWINT must read 0 until its status is set */
-        if (v.u.twi.msg & (TWI_COND_START | TWI_COND_WRITE | TWI_COND_READ))
+        if (v.u.twi.msg & (TWI_COND_START | TWI_COND_WRITE | TWI_COND_READ)) {
                 avr->data[M328P_TWCR] &= ~TWINT_BIT;
+                twi_begin_cycle = avr->cycle;
+        }
+}
+
+static avr_cycle_count_t twint_release(struct avr_t *a, avr_cycle_count_t when, void *param)
+{
+        (void)when;
+        (void)param;
+        a->data[M328P_TWCR] |= TWINT_BIT;
+        return 0;
+}
+
+static avr_cycle_count_t twint_hold(struct avr_t *a, avr_cycle_count_t when, void *param)
+{
+        (void)when;
+        a->data[M328P_TWCR] &= ~TWINT_BIT; /* simavr has just set it */
+        avr_cycle_timer_register(a, (avr_cycle_count_t)(uintptr_t)param, twint_release, NULL);
+        return 0;
+}
+
+/* Cycles of one SCL period: F_CPU / (16 + 2 * TWBR * 4^TWPS) per bit */
+static avr_cycle_count_t twi_bit_cycles(void)
+{
+        unsigned prescale = 1u << (2 * (avr->data[M328P_TWSR] & 3));
+        return 16 + 2u * avr->data[M328P_TWBR] * prescale;
 }
 
 static void twi_status_hook(struct avr_irq_t *irq, uint32_t value, void *param)
@@ -228,6 +269,18 @@ static void twi_status_hook(struct avr_irq_t *irq, uint32_t value, void *param)
                 twi_status_fixes++;
         }
         twi_addr_phase = 0; /* the address phase ends with its status */
+
+        /* bus timing for polled transfers; 0xf8 = no state (after STOP) */
+        if (st != 0xf8 && !(avr->data[M328P_TWCR] & TWIE_BIT)) {
+                int start = (st == 0x08 || st == 0x10);
+                avr_cycle_count_t begin = start ? avr->cycle : twi_begin_cycle;
+                avr_cycle_count_t end = begin + (start ? 1 : 9) * twi_bit_cycles();
+                if (end > avr->cycle) {
+                        avr_cycle_timer_register(avr, 0, twint_hold,
+                                                 (void *)(uintptr_t)(end - avr->cycle));
+                        twi_held++;
+                }
+        }
         if (twi_trace)
                 fprintf(stderr, "twsr %9.2fms set=%02x now=%02x\n", sim_ms(),
                         (unsigned)value, avr->data[M328P_TWSR]);

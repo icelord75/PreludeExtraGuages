@@ -96,13 +96,10 @@ def test_oil_temperature_gauge_segments(runs, temp, segments):
     assert sum(simcore.vfd_decode(bits)["right"]) == segments
 
 
-def test_main_loop_is_fast(runs):
-    """ADS1115 at 860 SPS: the loop no longer waits 125 ms for every AFR
-    reading (it ran about 4 times per second at the default 8 SPS)."""
-    ev = runs["readings"]
-    stats = simcore.last(ev, "stats")["stats"]
-    seconds = (simcore.last(ev, "stats")["t"] - 1800) / 1000.0  # after setup()
-    assert stats["ads_conversions"] / seconds > 30
+def test_ads1115_runs_at_860_sps(runs):
+    """At the default 8 SPS every AFR reading blocked the loop for 125 ms."""
+    stats = simcore.last(runs["readings"], "stats")["stats"]
+    assert stats["ads_sps"] == 860
 
 
 def test_no_alarm_in_normal_operation(runs):
@@ -121,6 +118,13 @@ def test_button_cycles_all_modes_in_order(runs):
     order = ["OIL", "EXHAUST", "BRAKES", "VOLT"]
     i = order.index(modes[0])
     assert modes == [order[(i + k) % 4] for k in range(4)]
+
+
+@pytest.mark.parametrize("offset", scenarios.BOUNCE_OFFSETS)
+def test_button_bounce_counts_once(runs, offset):
+    ev = runs["button_bounce_%d" % offset]
+    assert mode_at(ev, T0) == "OIL"
+    assert mode_at(ev, 1e12) == "EXHAUST"
 
 
 def test_dimmer_changes_contrast(runs):

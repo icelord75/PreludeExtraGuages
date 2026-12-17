@@ -56,11 +56,15 @@ and drives an output when a value leaves its safe range.
 Press the button to cycle through the modes. After a mode change the OLED shows
 the mode logo for 2 seconds, then switches to live values.
 
-Temperatures (oil, EGT, brakes) and oil pressure are shown with **inertia**. Every
-250 ms the displayed value covers 30% of the remaining gap to the measured value.
-A sudden change therefore glides smoothly: the display reaches about 75% of a
-jump in 1 second and about 95% in 2 seconds. The VFD gauges move one segment
-every 40 ms, so a needle sweeps to a new position instead of jumping there. This
+Temperatures (oil, EGT, brakes) and oil pressure are shown with **inertia**. At
+most every 250 ms (in practice every second pass of the main loop, about every
+0.4 s) the displayed value covers 30% of the remaining gap to the measured
+value. A sudden change therefore glides smoothly: the display reaches about 75%
+of a jump in about 1.5 seconds and about 95% in about 3.5 seconds. The VFD gauges move one segment
+at a time, so a needle sweeps to a new position instead of jumping there. A
+gauge moves at most one segment per 40 ms and per pass of the main loop. The
+loop runs about 5 times per second, because one OLED frame takes about 150 ms
+on the 100 kHz I²C bus, so a full 20-segment sweep takes about 4 seconds. This
 also applies when you switch modes. Battery voltage and AFR are shown without the
 250 ms smoothing.
 
@@ -279,7 +283,8 @@ interpolates the pressure in the `VDO_OHMS` table. The VDO sender is close to
 linear in resistance, not in voltage. For another sender, enter its
 resistance table. All three analog channels go through an
 exponential low-pass filter (α = 0.1) on every pass of the main loop. The
-loop runs about 70 times per second, so the filter settles in about 0.15 s.
+loop runs about 5 times per second, so the filter time constant is about
+2 s (95 % of a step in about 5 s).
 
 ### Alarms
 
@@ -304,6 +309,7 @@ loop runs about 70 times per second, so the filter settles in about 0.15 s.
 | `GAUGE_STEP_DELAY` | 40 | Time for a VFD gauge to move one segment, ms |
 | `TRAIL_HOLD` | 1000 | Needle trail: how long an edge stays after the value last reached it, ms |
 | `TRAIL_STEP_DELAY` | 150 | Needle trail: time for an edge to close in by one segment, ms |
+| `BUTTON_STABLE` | 30 | Mode button debounce: a press counts only after the button was released this long, ms |
 | `EGT_DELAY` | 250 | MAX6675 polling period, ms (one conversion takes ≤ 220 ms) |
 | `LOG_DELAY` | 1000 | Serial log period, ms |
 
@@ -436,6 +442,10 @@ type. `PRELUDE_SIM_TWI_TRACE=1` prints every I²C bus message to stderr.
   ideal.
 - simavr 1.6 has two TWI bugs that break U8glib's polled I²C. The core works
   around them (see `prelude_sim.c`); Arduino `Wire` is not affected.
+- simavr does not model the I²C bus speed (9 µs per byte). The core holds
+  polled transfers (U8glib, the OLED) to the real 100 kHz timing, so the main
+  loop runs at the car's speed. Interrupt-driven `Wire` transfers (ADS1115,
+  MLX90614, a few bytes per loop) stay faster than on the car.
 - Which of the always-lit VFD bits drives which decoration (underline arcs,
   dots, C/H letters) is a guess: the firmware lights them all together.
 

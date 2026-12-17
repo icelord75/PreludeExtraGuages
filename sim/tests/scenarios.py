@@ -13,6 +13,18 @@ import sensors as s  # noqa: E402
 WARM = dict(oil_temp=95, oil_pressure=3.5, battery=14.1, lambda_v=0.45, egt=450, brakes=60)
 SETTLE = 20000          # warm-up before the scenario starts
 PRESS = ["btn 1", "wait 300", "btn 0"]
+# Contact bounce: 30 ms of 2 ms flips on press and on release.
+def bounce(end_level):
+    cmds = []
+    for k in range(15):
+        cmds += ["btn %d" % (k % 2 == 0), "wait 2"]
+    return cmds + ["btn %d" % end_level]
+
+
+# press moments (ms after warm-up) where the firmware without debounce
+# counted one bouncing press as two
+BOUNCE_OFFSETS = [10, 40, 140, 170]
+
 # oil temperature set -> segments lit on the right gauge (C -> H)
 OIL_GAUGE = {20: 1, 60: 2, 95: 3, 115: 4, 125: 5, 138: 6, 150: 7}
 
@@ -41,6 +53,11 @@ SCENARIOS = {
     # force OIL anyway); temperatures are picked so that the ADC-quantized
     # reading falls inside the intended range
     **{"oil_gauge_%d" % t: warm(oil_temp=t) + ["wait 30000", "vfd"] for t in OIL_GAUGE},
+
+    # one press with contact bounce must step OIL -> EXHAUST only once
+    **{"button_bounce_%d" % off: at_settle("wait %d" % off, *bounce(1), "wait 300",
+                                            *bounce(0), "wait 3000", "vfd")
+       for off in BOUNCE_OFFSETS},
 
     "modes": at_settle(
         *sum([PRESS + ["wait 2700", "vfd"] for _ in range(4)], []),

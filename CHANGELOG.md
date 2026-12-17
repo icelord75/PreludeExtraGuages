@@ -17,13 +17,17 @@ in the serial banner.
   80–110 °C now lights 3 segments, the middle of the arc, like the stock
   gauge. The orange segment lights from 140 °C (was 150 °C).
 - ADS1115 ran at its slowest rate (8 samples/s), so every AFR reading blocked
-  the main loop for 125 ms and the loop ran only about 4 times per second.
-  It now runs at 860 samples/s: the loop runs about 70 times per second and
-  the VFD gauges move at the intended 40 ms per segment.
+  the main loop for 125 ms. It now runs at 860 samples/s: the loop runs about
+  5 times per second instead of about 3, and a full VFD gauge sweep takes
+  about 4 s instead of about 6.5 s. The OLED redraw (about 150 ms per frame
+  on the 100 kHz I²C bus) is now the main cost of a loop pass.
 - Battery alarm: the display switched to Battery mode as soon as the voltage
   was out of range, before the 2 s alarm delay. A short dip left the OLED in
   Battery mode while the VFD gauges kept the old layout. The mode now changes
   together with the alarm.
+- Mode button debounce (`BUTTON_STABLE`). While the mode logo is shown the
+  OLED is not redrawn and the loop runs very fast; the release bounce of a
+  press could count as the next press and skip a mode.
 
 ### Added
 
@@ -43,8 +47,8 @@ in the serial banner.
 ### Changed
 
 - The analog inputs are filtered per loop (α = 0.1). With the faster loop the
-  filter now settles in about 0.15 s instead of about 2.5 s: readings react
-  faster, and electrical noise is filtered less.
+  filter time constant is about 2 s instead of about 3.3 s: readings react
+  faster, and electrical noise is filtered a little less.
 - Calibration defines `MIN_OHM_PRESS`, `MAX_OHM_PRESS`, `OIL_SENSOR_TYPE`
   are replaced by the resistance table `VDO_OHMS` and `VDO_STEP_BAR`.
 - Wiring is unchanged.

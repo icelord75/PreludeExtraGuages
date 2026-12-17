@@ -55,8 +55,10 @@ step "Emulator core"
 make -C "$HERE" || fail "core build failed"
 
 step "Smoke run"
+# "|| true": with pipefail an empty grep or head closing the pipe early
+# would end the script here without a message
 BANNER="$(printf 'speed 0\nwait 100\n' | "$HERE/prelude_sim" ".pio/build/$ENV/firmware.elf" 2>/dev/null \
-          | grep -o '"uart":"[^"]*"' | head -1)"
+          | grep -o '"uart":"[^"]*"' | head -1 || true)"
 [ -n "$BANNER" ] || fail "no serial output from the firmware"
 echo "$BANNER"
 

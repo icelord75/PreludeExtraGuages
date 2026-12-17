@@ -170,6 +170,13 @@ int BUTTON_PIN = 12; // BUTTON to Ground
 int _STATE = 0;
 int BUTTON_STATE = 0;
 int BUTTON_PREVSTATE = 0;
+// Contact bounce: a press counts only if the button was released for at
+// least BUTTON_STABLE ms before it. Bounces on press and on release are
+// shorter and are ignored. While the mode logo is shown the OLED is not
+// redrawn and the loop samples the pin every few ms, so the release bounce
+// of a press could otherwise count as the next press.
+#define BUTTON_STABLE 30
+unsigned long timeButtonEdge = 0; // last change of the button level
 
 /*
      OLED DISPLAY  arduino
@@ -786,9 +793,10 @@ void loop()
 
         // Click button operation
         BUTTON_STATE = digitalRead(BUTTON_PIN);
-        if (BUTTON_STATE == LOW)
+        if (BUTTON_STATE != BUTTON_PREVSTATE)
         {
-                if (BUTTON_PREVSTATE != BUTTON_STATE) /* JUST PRESSED */
+                // JUST PRESSED, after the button was released long enough
+                if (BUTTON_STATE == LOW && time - timeButtonEdge >= BUTTON_STABLE)
                 {
                         LOGO_STATUS++;
                         if (LOGO_STATUS > MAX_LOGO)
@@ -796,6 +804,7 @@ void loop()
                         LogoSetup();
                         SHOW_LOGO = true;
                 }
+                timeButtonEdge = time;
         }
         BUTTON_PREVSTATE = BUTTON_STATE;
 
